@@ -1,10 +1,17 @@
 import tkinter as tk
-from tkinter import ttk, filedialog
+from tkinter import ttk, filedialog, messagebox
 import threading
 import time
 from typing import Optional
 from subtitle_stack import SubtitleStackManager, SubtitleLine
-from asr_recognizer import create_recognizer, BaseASRRecognizer, ASRConfig, HAS_FUNASR
+from asr_recognizer import (
+    create_recognizer, 
+    BaseASRRecognizer, 
+    ASRConfig, 
+    HAS_FUNASR, 
+    HAS_PYAUDIO,
+    check_dependencies
+)
 
 
 class SubtitleDisplayCanvas(tk.Canvas):
@@ -78,15 +85,15 @@ class IntegratedSubtitleApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("实时字幕系统 - 历史行堆叠效果")
-        self.root.geometry("900x400")
-        self.root.minsize(800, 350)
+        self.root.geometry("950x450")
+        self.root.minsize(800, 400)
         self.root.configure(bg='#1a1a2e')
         self.root.attributes('-topmost', True)
         
         self.subtitle_manager = SubtitleStackManager()
         self.recognizer: Optional[BaseASRRecognizer] = None
         self.partial_text: str = ""
-        self.partial_line_id: Optional[int] = None
+        self.is_asr_running = False
         
         self._setup_ui()
         
@@ -159,9 +166,6 @@ class IntegratedSubtitleApp:
         )
         self.asr_btn.pack(side=tk.LEFT, padx=5)
         
-        if not HAS_FUNASR:
-            self.asr_btn.config(state='disabled')
-            
         self.file_btn = ttk.Button(
             left_buttons,
             text="识别音频文件",
@@ -172,6 +176,14 @@ class IntegratedSubtitleApp:
         
         right_buttons = tk.Frame(button_frame, bg='#1a1a2e')
         right_buttons.pack(side=tk.RIGHT)
+        
+        dep_btn = ttk.Button(
+            right_buttons,
+            text="检查依赖",
+            command=self._check_dependencies,
+            width=10
+        )
+        dep_btn.pack(side=tk.RIGHT, padx=5)
         
         clear_btn = ttk.Button(
             right_buttons,
@@ -194,21 +206,37 @@ class IntegratedSubtitleApp:
         )
         self.status_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
         
-        info_text = "提示: "
+        dep_status = []
         if HAS_FUNASR:
-            info_text += "已检测到FunASR库，可使用真实ASR识别功能。"
+            dep_status.append("✓ FunASR")
         else:
-            info_text += "未检测到FunASR库，仅可使用模拟识别功能。"
+            dep_status.append("✗ FunASR")
+            
+        if HAS_PYAUDIO:
+            dep_status.append("✓ PyAudio")
+        else:
+            dep_status.append("✗ PyAudio")
             
         self.info_label = tk.Label(
             status_frame,
-            text=info_text,
+            text=f"依赖: {' | '.join(dep_status)}",
             font=('Microsoft YaHei UI', 9),
             fg='#66aa88',
             bg='#1a1a2e',
             anchor='e'
         )
         self.info_label.pack(side=tk.RIGHT)
+        
+    def _check_dependencies(self):
+        check_dependencies()
+        messagebox.showinfo(
+            "依赖检查",
+            f"FunASR: {'已安装' if HAS_FUNASR else '未安装'}\n"
+            f"PyAudio: {'已安装' if HAS_PYAUDIO else '未安装'}\n\n"
+            f"安装命令:\n"
+            f"  pip install funasr modelscope\n"
+            f"  pip install pyaudio"
+        )
         
     def _add_manual_subtitle(self):
         text = self.input_entry.get().strip()
@@ -224,7 +252,7 @@ class IntegratedSubtitleApp:
             self.recognizer.stop()
             self.recognizer = None
             self.simulate_btn.config(text="开始模拟识别")
-            self.asr_btn.config(state='normal' if HAS_FUNASR else 'disabled')
+            self.asr_btn.config(state='normal')
             self.file_btn.config(state='normal')
             self.status_label.config(text="模拟识别已停止")
         else:
@@ -240,9 +268,27 @@ class IntegratedSubtitleApp:
                 
     def _toggle_asr(self):
         if not HAS_FUNASR:
+            messagebox.showerror(
+                "错误",
+                "FunASR 未安装！\n\n"
+                "请运行以下命令安装:\n"
+                "  pip install funasr modelscope"
+            )
             return
             
+        if not HAS_PYAUDIO:
+            messagebox.showwarning(
+                "警告",
+                "PyAudio 未安装，无法使用麦克风实时识别！\n\n"
+                "请运行以下命令安装:\n"
+                "  pip install pyaudio\n\n"
+                "当前仍可使用 '识别音频文件' 功能。"
+            )
+            
         if self.recognizer and self.recognizer.is_running():
+            self.status_label.config(text="正在停止ASR识别...")
+            self.root.update()
+            
             self.recognizer.stop()
             self.recognizer = None
             self.asr_btn.config(text="启动ASR识别")
@@ -259,21 +305,37 @@ class IntegratedSubtitleApp:
                     partial_callback=self._on_asr_partial,
                     prefer_funasr=True
                 )
+                
                 if self.recognizer.start():
-                    self.root.after(0, lambda: self.asr_btn.config(text="停止ASR识别"))
-                    self.root.after(0, lambda: self.simulate_btn.config(state='disabled'))
-                    self.root.after(0, lambda: self.file_btn.config(state='disabled'))
-                    self.root.after(0, lambda: self.status_label.config(text="ASR识别已启动，等待音频输入..."))
+                    self.root.after(0, lambda: self._on_asr_started())
                 else:
-                    self.root.after(0, lambda: self.status_label.config(text="ASR模型加载失败"))
+                    self.root.after(0, lambda: self._on_asr_failed())
                     
             threading.Thread(target=start_asr, daemon=True).start()
+            
+    def _on_asr_started(self):
+        self.asr_btn.config(text="停止ASR识别")
+        self.simulate_btn.config(state='disabled')
+        self.file_btn.config(state='disabled')
+        
+        if HAS_PYAUDIO:
+            self.status_label.config(text="🎤 ASR识别已启动，请开始说话...")
+        else:
+            self.status_label.config(text="ASR模型已加载（无麦克风，可使用文件识别）")
+            
+    def _on_asr_failed(self):
+        self.status_label.config(text="ASR模型加载失败")
+        messagebox.showerror(
+            "错误",
+            "ASR模型加载失败！\n"
+            "请检查网络连接和 FunASR 安装。"
+        )
             
     def _process_audio_file(self):
         file_path = filedialog.askopenfilename(
             title="选择音频文件",
             filetypes=[
-                ("音频文件", "*.wav *.mp3 *.flac *.ogg"),
+                ("音频文件", "*.wav *.mp3 *.flac *.ogg *.m4a"),
                 ("WAV文件", "*.wav"),
                 ("所有文件", "*.*")
             ]
@@ -293,9 +355,9 @@ class IntegratedSubtitleApp:
                 if hasattr(recognizer, 'process_audio_file'):
                     result = recognizer.process_audio_file(file_path)
                     if result:
-                        self.root.after(0, lambda: self.status_label.config(text=f"识别完成: {result[:30]}..."))
+                        self.root.after(0, lambda: self.status_label.config(text=f"识别完成: {result[:40] if len(result) > 40 else result}..."))
                     else:
-                        self.root.after(0, lambda: self.status_label.config(text="识别失败"))
+                        self.root.after(0, lambda: self.status_label.config(text="识别失败，请检查音频文件格式"))
                 else:
                     self.root.after(0, lambda: self.status_label.config(text="ASR功能不可用"))
                     
@@ -305,7 +367,7 @@ class IntegratedSubtitleApp:
         if text:
             self.partial_text = ""
             self.subtitle_manager.add_line(text)
-            self.root.after(0, lambda: self.status_label.config(text=f"识别结果: {text}"))
+            self.root.after(0, lambda: self.status_label.config(text=f"✓ 识别结果: {text}"))
             
     def _on_asr_partial(self, text: str):
         self.partial_text = text
@@ -325,7 +387,7 @@ class IntegratedSubtitleApp:
                 timestamp=time.time()
             )
             partial_line.state = SubtitleState.DISPLAY
-            partial_line.opacity = 0.7
+            partial_line.opacity = 0.6
             lines = list(lines) + [partial_line]
             
         self.canvas.update_display(lines)
@@ -342,7 +404,10 @@ def main():
     root = tk.Tk()
     
     style = ttk.Style()
-    style.theme_use('clam')
+    try:
+        style.theme_use('clam')
+    except:
+        pass
     
     app = IntegratedSubtitleApp(root)
     app.run()

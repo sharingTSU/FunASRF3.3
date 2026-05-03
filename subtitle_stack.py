@@ -21,8 +21,8 @@ class SubtitleLine:
     display_start_time: float = 0.0
     
     FADE_IN_DURATION = 0.5
-    DISPLAY_DURATION = 3.0
-    FADE_OUT_DURATION = 0.5
+    DISPLAY_DURATION = 4.0
+    FADE_OUT_DURATION = 0.8
     
     def update_opacity(self, current_time: float) -> bool:
         elapsed = current_time - self.timestamp
@@ -76,14 +76,19 @@ class SubtitleStackManager:
             new_line = SubtitleLine(text=text, timestamp=current_time)
             
             if len(self.lines) >= self.MAX_LINES:
-                oldest_line = self.lines[0]
-                if oldest_line.state != SubtitleState.FADE_OUT:
-                    oldest_line.state = SubtitleState.FADE_OUT
-                    oldest_line.display_start_time = current_time - SubtitleLine.DISPLAY_DURATION
+                oldest_visible = None
+                for line in self.lines:
+                    if line.state != SubtitleState.HIDDEN:
+                        oldest_visible = line
+                        break
+                        
+                if oldest_visible and oldest_visible.state == SubtitleState.DISPLAY:
+                    oldest_visible.state = SubtitleState.FADE_OUT
+                    oldest_visible.display_start_time = current_time - SubtitleLine.DISPLAY_DURATION
             
             self.lines.append(new_line)
             
-            while len(self.lines) > self.MAX_LINES + 1:
+            while len(self.lines) > self.MAX_LINES + 2:
                 if self.lines[0].state == SubtitleState.HIDDEN:
                     self.lines.pop(0)
                 else:
