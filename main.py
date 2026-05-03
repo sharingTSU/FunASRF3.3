@@ -3,7 +3,7 @@ from tkinter import ttk, filedialog, messagebox
 import threading
 import time
 from typing import Optional
-from subtitle_stack import SubtitleStackManager, SubtitleLine
+from subtitle_stack import SubtitleStackManager, SubtitleLine, SubtitleState
 from asr_recognizer import (
     create_recognizer, 
     BaseASRRecognizer, 
@@ -15,9 +15,9 @@ from asr_recognizer import (
 
 
 class SubtitleDisplayCanvas(tk.Canvas):
-    LINE_HEIGHT = 55
-    PADDING = 20
-    FONT_SIZE = 26
+    LINE_HEIGHT = 60
+    PADDING = 30
+    FONT_SIZE = 28
     
     def __init__(self, parent, **kwargs):
         super().__init__(parent, **kwargs)
@@ -31,28 +31,25 @@ class SubtitleDisplayCanvas(tk.Canvas):
         canvas_width = self.winfo_width()
         canvas_height = self.winfo_height()
         
-        if canvas_width <= 1 or canvas_height <= 1:
+        if canvas_width <= 1 or canvas_height <= 1 or len(lines) == 0:
             return
-            
+        
         num_lines = len(lines)
-        total_height = num_lines * self.LINE_HEIGHT
         
-        start_y = (canvas_height - total_height) // 2 + self.PADDING
-        
-        for i, line in enumerate(reversed(lines)):
-            y = start_y + i * self.LINE_HEIGHT
-            
+        for display_idx, line in enumerate(reversed(lines)):
             opacity = line.opacity
-            if opacity <= 0:
+            if opacity <= 0.01:
                 continue
-                
+            
+            y = canvas_height - self.PADDING - (display_idx + 1) * self.LINE_HEIGHT
+            
             r = int(255 * opacity)
             g = int(255 * opacity)
             b = int(255 * opacity)
             color = f'#{r:02x}{g:02x}{b:02x}'
             
             shadow_offset = 2
-            shadow_opacity = opacity * 0.8
+            shadow_opacity = opacity * 0.9
             shadow_r = int(0 * shadow_opacity)
             shadow_g = int(0 * shadow_opacity)
             shadow_b = int(0 * shadow_opacity)
@@ -85,15 +82,14 @@ class IntegratedSubtitleApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("实时字幕系统 - 历史行堆叠效果")
-        self.root.geometry("950x450")
+        self.root.geometry("1000x500")
         self.root.minsize(800, 400)
-        self.root.configure(bg='#1a1a2e')
+        self.root.configure(bg='#0d0d1a')
         self.root.attributes('-topmost', True)
         
         self.subtitle_manager = SubtitleStackManager()
         self.recognizer: Optional[BaseASRRecognizer] = None
         self.partial_text: str = ""
-        self.is_asr_running = False
         
         self._setup_ui()
         
@@ -101,37 +97,46 @@ class IntegratedSubtitleApp:
         self.root.after(100, self._update_display)
         
     def _setup_ui(self):
-        main_frame = tk.Frame(self.root, bg='#1a1a2e')
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=15)
+        main_frame = tk.Frame(self.root, bg='#0d0d1a')
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
         
-        canvas_frame = tk.Frame(main_frame, bg='#0f0f23', relief=tk.SUNKEN, bd=2)
+        title_label = tk.Label(
+            main_frame,
+            text="实时字幕显示 - 最多保留3行，新行从底部向上推动旧行",
+            font=('Microsoft YaHei UI', 11, 'bold'),
+            fg='#66aaff',
+            bg='#0d0d1a'
+        )
+        title_label.pack(pady=(0, 10))
+        
+        canvas_frame = tk.Frame(main_frame, bg='#0a0a15', relief=tk.SUNKEN, bd=2)
         canvas_frame.pack(fill=tk.BOTH, expand=True)
         
         self.canvas = SubtitleDisplayCanvas(
             canvas_frame,
-            bg='#0a0a1a',
+            bg='#050510',
             highlightthickness=0
         )
         self.canvas.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
         
-        control_frame = tk.Frame(main_frame, bg='#1a1a2e')
+        control_frame = tk.Frame(main_frame, bg='#0d0d1a')
         control_frame.pack(fill=tk.X, pady=(15, 0))
         
-        input_frame = tk.Frame(control_frame, bg='#1a1a2e')
+        input_frame = tk.Frame(control_frame, bg='#0d0d1a')
         input_frame.pack(fill=tk.X, pady=(0, 10))
         
         tk.Label(
             input_frame,
-            text="手动输入:",
+            text="手动输入测试:",
             font=('Microsoft YaHei UI', 10),
-            fg='#aaccff',
-            bg='#1a1a2e'
+            fg='#88aacc',
+            bg='#0d0d1a'
         ).pack(side=tk.LEFT, padx=(0, 5))
         
         self.input_entry = ttk.Entry(
             input_frame,
             font=('Microsoft YaHei UI', 11),
-            width=55
+            width=60
         )
         self.input_entry.pack(side=tk.LEFT, padx=(0, 10), fill=tk.X, expand=True)
         self.input_entry.bind('<Return>', lambda e: self._add_manual_subtitle())
@@ -144,10 +149,10 @@ class IntegratedSubtitleApp:
         )
         add_btn.pack(side=tk.LEFT, padx=2)
         
-        button_frame = tk.Frame(control_frame, bg='#1a1a2e')
+        button_frame = tk.Frame(control_frame, bg='#0d0d1a')
         button_frame.pack(fill=tk.X)
         
-        left_buttons = tk.Frame(button_frame, bg='#1a1a2e')
+        left_buttons = tk.Frame(button_frame, bg='#0d0d1a')
         left_buttons.pack(side=tk.LEFT)
         
         self.simulate_btn = ttk.Button(
@@ -174,7 +179,7 @@ class IntegratedSubtitleApp:
         )
         self.file_btn.pack(side=tk.LEFT, padx=5)
         
-        right_buttons = tk.Frame(button_frame, bg='#1a1a2e')
+        right_buttons = tk.Frame(button_frame, bg='#0d0d1a')
         right_buttons.pack(side=tk.RIGHT)
         
         dep_btn = ttk.Button(
@@ -193,15 +198,15 @@ class IntegratedSubtitleApp:
         )
         clear_btn.pack(side=tk.RIGHT, padx=5)
         
-        status_frame = tk.Frame(main_frame, bg='#1a1a2e')
+        status_frame = tk.Frame(main_frame, bg='#0d0d1a')
         status_frame.pack(fill=tk.X, pady=(10, 0))
         
         self.status_label = tk.Label(
             status_frame,
-            text="就绪 - 可以手动输入字幕或启动模拟/ASR识别",
+            text="就绪 - 点击「开始模拟识别」测试堆叠效果，或手动输入文本",
             font=('Microsoft YaHei UI', 9),
-            fg='#8899aa',
-            bg='#1a1a2e',
+            fg='#778899',
+            bg='#0d0d1a',
             anchor='w'
         )
         self.status_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -221,8 +226,8 @@ class IntegratedSubtitleApp:
             status_frame,
             text=f"依赖: {' | '.join(dep_status)}",
             font=('Microsoft YaHei UI', 9),
-            fg='#66aa88',
-            bg='#1a1a2e',
+            fg='#55aa77',
+            bg='#0d0d1a',
             anchor='e'
         )
         self.info_label.pack(side=tk.RIGHT)
@@ -231,8 +236,8 @@ class IntegratedSubtitleApp:
         check_dependencies()
         messagebox.showinfo(
             "依赖检查",
-            f"FunASR: {'已安装' if HAS_FUNASR else '未安装'}\n"
-            f"PyAudio: {'已安装' if HAS_PYAUDIO else '未安装'}\n\n"
+            f"FunASR:  {'已安装' if HAS_FUNASR else '未安装'} - 用于真实语音识别\n"
+            f"PyAudio: {'已安装' if HAS_PYAUDIO else '未安装'} - 用于麦克风采集\n\n"
             f"安装命令:\n"
             f"  pip install funasr modelscope\n"
             f"  pip install pyaudio"
@@ -243,7 +248,7 @@ class IntegratedSubtitleApp:
         if text:
             self.subtitle_manager.add_line(text)
             self.input_entry.delete(0, tk.END)
-            self.status_label.config(text=f"已添加: {text}")
+            self.status_label.config(text=f"✓ 已添加: {text}")
             
     def _toggle_simulation(self):
         from asr_recognizer import DummyASRRecognizer
@@ -264,7 +269,7 @@ class IntegratedSubtitleApp:
                 self.simulate_btn.config(text="停止模拟识别")
                 self.asr_btn.config(state='disabled')
                 self.file_btn.config(state='disabled')
-                self.status_label.config(text="正在模拟实时语音识别...")
+                self.status_label.config(text="▶ 正在模拟实时语音识别（测试堆叠效果）...")
                 
     def _toggle_asr(self):
         if not HAS_FUNASR:
@@ -272,18 +277,10 @@ class IntegratedSubtitleApp:
                 "错误",
                 "FunASR 未安装！\n\n"
                 "请运行以下命令安装:\n"
-                "  pip install funasr modelscope"
+                "  pip install funasr modelscope\n\n"
+                "当前可使用「开始模拟识别」测试效果。"
             )
             return
-            
-        if not HAS_PYAUDIO:
-            messagebox.showwarning(
-                "警告",
-                "PyAudio 未安装，无法使用麦克风实时识别！\n\n"
-                "请运行以下命令安装:\n"
-                "  pip install pyaudio\n\n"
-                "当前仍可使用 '识别音频文件' 功能。"
-            )
             
         if self.recognizer and self.recognizer.is_running():
             self.status_label.config(text="正在停止ASR识别...")
@@ -321,14 +318,15 @@ class IntegratedSubtitleApp:
         if HAS_PYAUDIO:
             self.status_label.config(text="🎤 ASR识别已启动，请开始说话...")
         else:
-            self.status_label.config(text="ASR模型已加载（无麦克风，可使用文件识别）")
+            self.status_label.config(text="ASR模型已加载（无麦克风）")
             
     def _on_asr_failed(self):
         self.status_label.config(text="ASR模型加载失败")
         messagebox.showerror(
             "错误",
             "ASR模型加载失败！\n"
-            "请检查网络连接和 FunASR 安装。"
+            "请检查网络连接和 FunASR 安装。\n\n"
+            "可使用「开始模拟识别」测试效果。"
         )
             
     def _process_audio_file(self):
@@ -355,19 +353,21 @@ class IntegratedSubtitleApp:
                 if hasattr(recognizer, 'process_audio_file'):
                     result = recognizer.process_audio_file(file_path)
                     if result:
-                        self.root.after(0, lambda: self.status_label.config(text=f"识别完成: {result[:40] if len(result) > 40 else result}..."))
+                        display_text = result[:50] + "..." if len(result) > 50 else result
+                        self.root.after(0, lambda: self.status_label.config(text=f"✓ 识别完成: {display_text}"))
                     else:
-                        self.root.after(0, lambda: self.status_label.config(text="识别失败，请检查音频文件格式"))
+                        self.root.after(0, lambda: self.status_label.config(text="识别失败，请检查音频文件"))
                 else:
                     self.root.after(0, lambda: self.status_label.config(text="ASR功能不可用"))
                     
             threading.Thread(target=process_file, daemon=True).start()
             
     def _on_asr_result(self, text: str):
-        if text:
+        if text and text.strip():
             self.partial_text = ""
-            self.subtitle_manager.add_line(text)
-            self.root.after(0, lambda: self.status_label.config(text=f"✓ 识别结果: {text}"))
+            self.subtitle_manager.add_line(text.strip())
+            display_text = text[:40] + "..." if len(text) > 40 else text
+            self.root.after(0, lambda t=display_text: self.status_label.config(text=f"✓ 识别结果: {t}"))
             
     def _on_asr_partial(self, text: str):
         self.partial_text = text
@@ -381,13 +381,12 @@ class IntegratedSubtitleApp:
         lines = self.subtitle_manager.get_visible_lines()
         
         if self.partial_text:
-            from subtitle_stack import SubtitleLine, SubtitleState
             partial_line = SubtitleLine(
                 text=self.partial_text + " ...",
                 timestamp=time.time()
             )
             partial_line.state = SubtitleState.DISPLAY
-            partial_line.opacity = 0.6
+            partial_line.opacity = 0.5
             lines = list(lines) + [partial_line]
             
         self.canvas.update_display(lines)

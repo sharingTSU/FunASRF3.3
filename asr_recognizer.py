@@ -14,6 +14,8 @@ class ASRConfig:
     use_vad: bool = True
     channels: int = 1
     dtype: str = "float32"
+    silence_threshold: float = 0.01
+    silence_duration_ms: float = 700.0
 
 
 try:
@@ -82,15 +84,15 @@ class DummyASRRecognizer(BaseASRRecognizer):
     def _recognition_loop(self):
         sample_sentences = [
             "欢迎使用实时语音识别系统",
-            "这是一个测试语句",
-            "今天的天气非常好",
-            "人工智能正在改变我们的生活",
+            "这是第一个测试句子",
+            "今天的天气非常好适合出去玩",
+            "人工智能正在改变我们的生活方式",
             "学习新技术是很有趣的事情",
-            "编程可以让世界变得更美好",
-            "探索未知的领域需要勇气",
+            "编程可以让世界变得更加美好",
+            "探索未知的领域需要勇气和耐心",
             "创新是发展的第一动力",
-            "科技改变未来",
-            "持续学习才能不断进步"
+            "科技改变未来创造无限可能",
+            "持续学习才能不断进步成长"
         ]
         
         index = 0
@@ -103,13 +105,13 @@ class DummyASRRecognizer(BaseASRRecognizer):
                         break
                     partial_text = sentence[:i]
                     self.partial_callback(partial_text)
-                    time.sleep(0.1)
+                    time.sleep(0.08)
                     
             if self.running and self.result_callback:
                 self.result_callback(sentence)
                 
             index += 1
-            wait_time = max(2.0, len(sentence) * 0.15 + 1.0)
+            wait_time = max(2.5, len(sentence) * 0.12 + 1.5)
             time.sleep(wait_time)
 
 
@@ -120,7 +122,6 @@ class AudioRecorder:
         self.stream = None
         self.audio_queue: queue.Queue = queue.Queue()
         self.running = False
-        self._thread: Optional[threading.Thread] = None
         
     def start(self) -> bool:
         if not HAS_PYAUDIO:
@@ -137,7 +138,7 @@ class AudioRecorder:
                 channels=self.config.channels,
                 rate=self.config.sample_rate,
                 input=True,
-                frames_per_buffer=1024,
+                frames_per_buffer=2048,
                 stream_callback=self._audio_callback
             )
             
@@ -163,7 +164,7 @@ class AudioRecorder:
                 
         return (in_data, pyaudio.paContinue)
         
-    def get_audio_chunk(self, timeout: float = 0.1) -> Optional[np.ndarray]:
+    def get_available_audio(self) -> Optional[np.ndarray]:
         try:
             chunks = []
             while True:
@@ -177,7 +178,7 @@ class AudioRecorder:
                 return np.concatenate(chunks)
             return None
         except Exception as e:
-            print(f"获取音频块错误: {e}")
+            print(f"获取音频错误: {e}")
             return None
             
     def stop(self):
@@ -217,16 +218,15 @@ class FunASRRecognizer(BaseASRRecognizer):
         self.cache = {}
         self._thread: Optional[threading.Thread] = None
         self._audio_recorder: Optional[AudioRecorder] = None
-        self._last_text = ""
         
     def _load_model(self) -> bool:
         if not HAS_FUNASR:
-            print("错误: funasr 未安装，请运行: pip install funasr")
+            print("错误: funasr 未安装，请运行: pip install funasr modelscope")
             return False
             
         try:
             print(f"正在加载 ASR 模型: {self.config.model_name}")
-            print("这可能需要一些时间，请稍候...")
+            print("首次加载需要下载模型，请耐心等待...")
             
             self.model = AutoModel(
                 model=self.config.model_name,
@@ -251,8 +251,6 @@ class FunASRRecognizer(BaseASRRecognizer):
                 
             if not HAS_PYAUDIO:
                 print("警告: pyaudio 未安装，无法使用麦克风实时识别")
-                print("请运行: pip install pyaudio")
-                print("当前仅支持音频文件识别")
                 self.running = True
                 return True
                 
@@ -263,7 +261,6 @@ class FunASRRecognizer(BaseASRRecognizer):
                 return False
                 
             self.running = True
-            self._last_text = ""
             self.cache = {}
             
         self._thread = threading.Thread(target=self._recognition_loop, daemon=True)
@@ -293,41 +290,50 @@ class FunASRRecognizer(BaseASRRecognizer):
         chunk_stride = chunk_size[1] * 960
         
         audio_buffer = np.array([], dtype=np.float32)
-        silence_counter = 0
-        last_recognize_time = time.time()
+        accumulated_text = ""
+        last_partial_text = ""
         
-        print("实时语音识别已启动，请开始说话...")
+        silence_samples = 0
+        silence_threshold_samples = int(self.config.silence_duration_ms * self.config.sample_rate / 1000)
+        
+        is_speaking = False
+        last_result_time = time.time()
+        
+        print("=" * 50)
+        print("实时语音识别已启动")
+        print("请开始说话，停顿后自动识别完整句子")
+        print("=" * 50)
         
         while self.running:
             try:
-                new_audio = self._audio_recorder.get_audio_chunk(timeout=0.05)
+                new_audio = self._audio_recorder.get_available_audio()
                 
                 if new_audio is not None and len(new_audio) > 0:
                     audio_buffer = np.concatenate([audio_buffer, new_audio])
                     
-                    if np.max(np.abs(new_audio)) > 0.01:
-                        silence_counter = 0
+                    max_amp = np.max(np.abs(new_audio))
+                    if max_amp > self.config.silence_threshold:
+                        silence_samples = 0
+                        is_speaking = True
                     else:
-                        silence_counter += 1
+                        silence_samples += len(new_audio)
                         
-                current_time = time.time()
-                
-                if len(audio_buffer) >= chunk_stride or (silence_counter > 50 and len(audio_buffer) > 0):
-                    is_final = silence_counter > 30
+                while len(audio_buffer) >= chunk_stride:
+                    process_chunk = audio_buffer[:chunk_stride]
+                    audio_buffer = audio_buffer[chunk_stride:]
                     
-                    if len(audio_buffer) >= chunk_stride:
-                        process_chunk = audio_buffer[:chunk_stride]
-                        audio_buffer = audio_buffer[chunk_stride:]
-                    else:
-                        process_chunk = audio_buffer
-                        audio_buffer = np.array([], dtype=np.float32)
-                        is_final = True
-                        
+                    is_final_chunk = False
+                    
+                    if is_speaking and silence_samples > silence_threshold_samples:
+                        is_final_chunk = True
+                        is_speaking = False
+                        silence_samples = 0
+                    
                     try:
                         res = self.model.generate(
                             input=process_chunk,
                             cache=self.cache,
-                            is_final=is_final,
+                            is_final=is_final_chunk,
                             chunk_size=chunk_size,
                             encoder_chunk_look_back=4,
                             decoder_chunk_look_back=1
@@ -337,50 +343,40 @@ class FunASRRecognizer(BaseASRRecognizer):
                             text = res[0].get('text', '').strip()
                             
                             if text:
-                                if text != self._last_text:
+                                if text != last_partial_text:
                                     if self.partial_callback:
                                         self.partial_callback(text)
-                                    self._last_text = text
+                                    last_partial_text = text
+                                    accumulated_text = text
                                     
-                                if is_final:
+                                if is_final_chunk and accumulated_text:
+                                    print(f"[识别完成] {accumulated_text}")
                                     if self.result_callback:
-                                        self.result_callback(text)
-                                    self._last_text = ""
+                                        self.result_callback(accumulated_text)
+                                    accumulated_text = ""
+                                    last_partial_text = ""
+                                    last_result_time = time.time()
+                                    
                                     self.cache = {}
                                     
                     except Exception as e:
                         print(f"识别处理错误: {e}")
                         
-                time.sleep(0.01)
+                if accumulated_text and not is_speaking and time.time() - last_result_time > 2.0:
+                    print(f"[超时提交] {accumulated_text}")
+                    if self.result_callback:
+                        self.result_callback(accumulated_text)
+                    accumulated_text = ""
+                    last_partial_text = ""
+                    last_result_time = time.time()
+                    self.cache = {}
+                    
+                time.sleep(0.02)
                 
             except Exception as e:
                 print(f"识别循环错误: {e}")
                 time.sleep(0.1)
                 
-    def process_audio_chunk(self, audio_data: np.ndarray, is_final: bool = False) -> Optional[str]:
-        if not self.model:
-            if not self._load_model():
-                return None
-                
-        try:
-            chunk_size = [0, 10, 5]
-            res = self.model.generate(
-                input=audio_data,
-                cache=self.cache,
-                is_final=is_final,
-                chunk_size=chunk_size,
-                encoder_chunk_look_back=4,
-                decoder_chunk_look_back=1
-            )
-            
-            if res and len(res) > 0:
-                text = res[0].get('text', '')
-                return text
-        except Exception as e:
-            print(f"ASR 处理错误: {e}")
-            
-        return None
-        
     def process_audio_file(self, file_path: str) -> Optional[str]:
         if not self.model:
             if not self._load_model():
@@ -395,7 +391,6 @@ class FunASRRecognizer(BaseASRRecognizer):
                 
             if sample_rate != self.config.sample_rate:
                 print(f"警告: 采样率 {sample_rate} != {self.config.sample_rate}")
-                print("建议使用 16kHz 采样率的音频")
                 
             chunk_size = [0, 10, 5]
             chunk_stride = chunk_size[1] * 960
@@ -461,27 +456,28 @@ def create_recognizer(
         except Exception as e:
             print(f"创建 FunASR 识别器失败: {e}")
             
-    print("使用模拟识别器")
+    print("使用模拟识别器（用于测试）")
     return DummyASRRecognizer(config, result_callback, partial_callback)
 
 
 def check_dependencies():
-    print("=" * 50)
+    print("=" * 60)
     print("依赖检查:")
-    print(f"  pyaudio: {'✓ 已安装' if HAS_PYAUDIO else '✗ 未安装 (pip install pyaudio)'}")
-    print(f"  funasr:  {'✓ 已安装' if HAS_FUNASR else '✗ 未安装 (pip install funasr)'}")
-    print(f"  numpy:   {'✓ 已安装' if True else '✗ 未安装'}")
-    print("=" * 50)
+    print(f"  pyaudio:   {'✓ 已安装' if HAS_PYAUDIO else '✗ 未安装 (pip install pyaudio)'}")
+    print(f"  funasr:    {'✓ 已安装' if HAS_FUNASR else '✗ 未安装 (pip install funasr modelscope)'}")
+    print(f"  numpy:     ✓ 已安装")
+    print(f"  soundfile: {'✓ 已安装' if HAS_FUNASR else '需要 funasr'}")
+    print("=" * 60)
     
     if not HAS_PYAUDIO:
-        print("\n提示: 安装 pyaudio 以使用麦克风实时识别")
-        print("  Windows: pip install pyaudio")
-        print("  或从 https://www.lfd.uci.edu/~gohlke/pythonlibs/#pyaudio 下载whl文件安装")
+        print("\n📌 提示: 安装 pyaudio 以使用麦克风实时识别")
+        print("   Windows: pip install pyaudio")
+        print("   如失败，可从 https://www.lfd.uci.edu/~gohlke/pythonlibs/#pyaudio 下载whl文件")
         
     if not HAS_FUNASR:
-        print("\n提示: 安装 funasr 以使用真实语音识别")
-        print("  pip install funasr")
-        print("  pip install modelscope")
+        print("\n📌 提示: 安装 funasr 以使用真实语音识别")
+        print("   pip install funasr modelscope")
+        print("   首次使用会自动下载模型，请确保网络连接")
         
     print()
 

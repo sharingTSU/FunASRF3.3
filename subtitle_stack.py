@@ -21,8 +21,8 @@ class SubtitleLine:
     display_start_time: float = 0.0
     
     FADE_IN_DURATION = 0.5
-    DISPLAY_DURATION = 4.0
-    FADE_OUT_DURATION = 0.8
+    DISPLAY_DURATION = 5.0
+    FADE_OUT_DURATION = 1.0
     
     def update_opacity(self, current_time: float) -> bool:
         elapsed = current_time - self.timestamp
@@ -71,24 +71,25 @@ class SubtitleStackManager:
         self.animation_thread: Optional[threading.Thread] = None
     
     def add_line(self, text: str) -> None:
+        if not text or not text.strip():
+            return
+            
         with self.lock:
             current_time = time.time()
-            new_line = SubtitleLine(text=text, timestamp=current_time)
+            new_line = SubtitleLine(text=text.strip(), timestamp=current_time)
             
-            if len(self.lines) >= self.MAX_LINES:
-                oldest_visible = None
+            visible_count = sum(1 for l in self.lines if l.state != SubtitleState.HIDDEN)
+            
+            if visible_count >= self.MAX_LINES:
                 for line in self.lines:
-                    if line.state != SubtitleState.HIDDEN:
-                        oldest_visible = line
+                    if line.state == SubtitleState.DISPLAY:
+                        line.state = SubtitleState.FADE_OUT
+                        line.display_start_time = current_time - SubtitleLine.DISPLAY_DURATION
                         break
-                        
-                if oldest_visible and oldest_visible.state == SubtitleState.DISPLAY:
-                    oldest_visible.state = SubtitleState.FADE_OUT
-                    oldest_visible.display_start_time = current_time - SubtitleLine.DISPLAY_DURATION
             
             self.lines.append(new_line)
             
-            while len(self.lines) > self.MAX_LINES + 2:
+            while len(self.lines) > self.MAX_LINES + 3:
                 if self.lines[0].state == SubtitleState.HIDDEN:
                     self.lines.pop(0)
                 else:
@@ -113,7 +114,7 @@ class SubtitleStackManager:
             for i in reversed(lines_to_remove):
                 self.lines.pop(i)
             
-            return visible[-self.MAX_LINES:] if len(visible) > self.MAX_LINES else visible
+            return visible
     
     def _notify_update(self) -> None:
         if self.update_callback:
